@@ -104,19 +104,56 @@ int main() {
     xil_printf("INFO: Current parameter setting (Height, Width, Bypass, Border, Mode, EdgeThr, Thinning) = (%d, %d, %d, %d, %d, %d, %d)\r\n",
     Params.Height, Params.Width, Params.Bypass, Params.Border, Params.Mode, Params.EdgeThr, Params.Thinning);    
 
-    // Software processing
-    EdgeDetectionSW(DataIn, DataOut, Params);
-    xil_printf(" Software results generated\r\n"); 
-
 
     xil_printf("\r\nStart processing \r\n"); 
 
+    // Software processing
+    EdgeDetectionSW(DataIn, DataOut, Params);
+    xil_printf("Software results generated\r\n"); 
 
+    // Hardware processing
+    xil_printf("Hardware processing started\r\n");    
+    Status = EdgeDetectionHW(DataIn, DataOut, Params);
+    if (Status != XST_SUCCESS) {
+	    xil_printf("ERROR: Hardware processing failed\r\n");
+	    return XST_FAILURE;
+	}
+    xil_printf("Hardware processing completed\r\n");
 
+    // Check data
+    Status = CheckData(DataIn, DataOut, Params);
+	if (Status != XST_SUCCESS) {
+	    xil_printf("ERROR: Data check failed\r\n");
+	    return XST_FAILURE;
+	}
 
+    xil_printf("Data check OK\r\n\n");
+    
 
+	xil_printf("\r\nSuccessfully ran edge detection test\r\n");
+    
 
+    free(DataIn);
+    free(DataOut);
 
+	xil_printf("\r\n--- Exiting main() --- \r\n");
 
-    return 0;
+	return XST_SUCCESS;
+}
+
+static void EdgeDetectionSW(u8* DataIn, u8* DataOut, ProcessingParams Params){
+
+    int RowIndex = 0;
+    int ColIndex = 0;
+
+    for (RowIndex = 0; RowIndex < Params.Height; RowIndex++){
+        for (ColIndex = 0; ColIndex < Params.Width; ColIndex++){
+
+        }
+    }
+
+}
+
+static int  EdgeDetectionHW(u8* DataIn, u8* DataOut, ProcessingParams Params){
+    
 }
