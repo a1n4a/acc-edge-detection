@@ -4,4 +4,4 @@
 
 22.12.2026. - GetPixel, CalculateGradient, EdgeDetectionSW, max4, GetMagnitude function
 
-25.12.2026. - Changed bypass and thinning in  EdgeDetectionSW function 
+25.12.2026. - Changed bypass and thinning in  EdgeDetectionSW function (added Packedout structure)
