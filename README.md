@@ -4,4 +4,4 @@
 
 22.12.2026. - GetPixel, CalculateGradient, EdgeDetectionSW function
 
-25.12.2026. - Changed Edgedetection function so it implements bypass mode (didn't have that last time only thinning)
+25.12.2026. - Changed EdgeDetectionSW function so it implements bypass mode (didn't have that last time only thinning)
