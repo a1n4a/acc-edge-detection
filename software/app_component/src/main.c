@@ -4,10 +4,16 @@
 #include <xstatus.h>
 #include <stdlib.h>
 #include "xaxidma.h"
+#include "xtmrctr.h"
 #include "xinterrupt_wrap.h"
 #include <xil_cache.h>
 #include "xil_util.h"
 #include <stdlib.h>
+#include <stdio.h>
+#include <limits.h>
+
+#define TMR_CNT 0
+static XTmrCtr AxiTimerInst;
 
 typedef struct Pixel {
 	u16 Row;
@@ -42,6 +48,7 @@ static int DmaWaitTransfers(volatile u32* TxFlag, volatile u32* RxFlag, u32 Time
 
 static int AccConfigure(UINTPTR BaseAddress, ProcessingParams Params);
 
+static int ReadParams(ProcessingParams* Params);
 static int EdgeDetectionSW(u8* DataIn,s16* DataOut, ProcessingParams Params);
 static Gradient CalculateGradient (u8* DataIn, ProcessingParams Params,int Row, int Col);
 static u8 GetPixel(u8* DataIn, ProcessingParams Params, int Row, int Col);
@@ -69,121 +76,190 @@ volatile u32 RxDone;
 int main() {
 
     int Status;
-
 	u8 *DataIn;
     s16 *DataOut;
-
     ProcessingParams Params;
-    Gradient Grad;
+    u32 SWTime = 0;
+    u32 HWTime = 0;
+    float Factor = 0;
+
+    //Timer configuration and initialization
+    XTmrCtr_Config* AxiTimerConfig;
+    AxiTimerConfig = XTmrCtr_LookupConfig(XPAR_AXI_TIMER_0_BASEADDR);
+    if (AxiTimerConfig == NULL) return XST_FAILURE;
+
+    Status = XTmrCtr_Initialize(&AxiTimerInst, AxiTimerConfig->BaseAddress);
+    if (Status!=XST_SUCCESS) return XST_FAILURE;
+
+    XTmrCtr_SetResetValue(&AxiTimerInst, TMR_CNT, 0);
+    XTmrCtr_SetOptions(&AxiTimerInst, TMR_CNT, 0);
 
     xil_printf("\r\n--- Entering main() --- \r\n");
 
-    // Define processing parameters
+    while(1){
 
-    Params.Width = 128; Params.Height = 128; // Image size
+        // Define processing parameters
+        Status = ReadParams(&Params);
+        if (Status != XST_SUCCESS) break;
 
-    Params.EdgeThr = 50; // Edge threshhold
-    Params.Border = 0; // 0 - Outside pixels are 0 / 1 - Outside pixels are the same as the closest pixels
-    Params.Bypass = 0; // 0 - Without edge detection / 1 - With edge detection
-    Params.Mode = 0; // 0 - DataOut = Result of EdgeDetectionSW / 1 - DataOut = Result of EdgeDetectionHW
-    Params.Thinning = 0; // 0 - No thinning / 1 - Thinning
+        u32 ImgSize = (u32)Params.Width * Params.Height;
+        u32 OutSize = 0;
 
-    u32 ImgSize = (u32)Params.Width * Params.Height;
-    u32 OutSize = 0;
-
-    // DataIn and DataOut buffer allocation   
-    DataIn = (u8*) malloc(ImgSize);
-    if (DataIn == NULL) {
-        xil_printf("ERROR: Cannot allocate DataIn\r\n");
-        return XST_FAILURE;
-    }
-    xil_printf("\r\n DataIn address: %x \r\n", DataIn);
-
-    if (Params.Bypass){
-        OutSize = ImgSize;
-    }
-    else {
-        switch (Params.Mode){
-
-            case 0:
-                OutSize = ImgSize / 8;
-                break;
-
-            case 1:
-            case 2:
-            case 3:
-                OutSize = 2 * ImgSize;
-                break;
-
-            default:
-                return XST_FAILURE;
+        // DataIn and DataOut buffer allocation   
+        DataIn = (u8*) malloc(ImgSize);
+        if (DataIn == NULL) {
+            xil_printf("ERROR: Cannot allocate DataIn\r\n");
+            return XST_FAILURE;
         }
+        xil_printf("\r\n DataIn address: %x \r\n", DataIn);
+
+        if (Params.Bypass){
+            OutSize = ImgSize + ImgSize % 2;
+        }
+        else {
+            switch (Params.Mode){
+                case 0:
+                    OutSize =  2 * ((ImgSize + 15) / 16);
+                    break;
+                case 1:
+                case 2:
+                case 3:
+                    OutSize = 2 * ImgSize;
+                    break;
+
+                default:
+                    return XST_FAILURE;
+            }
+        }
+
+        DataOut = (s16*) malloc(OutSize);
+
+        if (DataOut == NULL){
+            return XST_FAILURE;
+        }
+        xil_printf("\r\n DataOut address: %x \r\n", DataOut);
+
+        xil_printf("INFO: Current parameter setting (Height, Width, Bypass, Border, Mode, EdgeThr, Thinning) = (%d, %d, %d, %d, %d, %d, %d)\r\n",
+        Params.Height, Params.Width, Params.Bypass, Params.Border, Params.Mode, Params.EdgeThr, Params.Thinning);    
+
+        // Software processing
+        xil_printf("Software processing started\r\n"); 
+        XTmrCtr_Start(&AxiTimerInst, TMR_CNT); //Start Timer
+        Status = EdgeDetectionSW(DataIn, DataOut, Params);
+        XTmrCtr_Stop(&AxiTimerInst, TMR_CNT); //Stop Timer
+
+        SWTime = XTmrCtr_GetValue(&AxiTimerInst, TMR_CNT);
+        SWTime = (u64)SWTime * 1000000 / XPAR_AXI_TIMER_0_CLOCK_FREQUENCY;
+
+        if (Status != XST_SUCCESS) return XST_FAILURE;
+
+        xil_printf("Software processing time: %u us\r\n", SWTime);
+
+        // Hardware processing
+        /*xil_printf("Hardware processing started\r\n"); 
+        // Hardware processing
+        XTmrCtr_Start(&AxiTimerInst, TMR_CNT);
+
+        Status = EdgeDetectionHW(DataIn, DataOut, Params);
+
+        XTmrCtr_Stop(&AxiTimerInst, TMR_CNT);
+
+        HWTime = XTmrCtr_GetValue(&AxiTimerInst, TMR_CNT);
+        HWTime = (u64)HWTime * 1000000 / XPAR_AXI_TIMER_0_CLOCK_FREQUENCY;
+
+        if (Status != XST_SUCCESS) return XST_FAILURE;
+
+        xil_printf("Hardware processing completed\r\n");
+        xil_printf("\r\n Hardware processing time: %u us\r\n", HWTime);
+
+        // Check data
+        Status = CheckData(DataIn, DataOut, Params);
+        if (Status != XST_SUCCESS) {
+            xil_printf("ERROR: Data check failed\r\n");
+            return XST_FAILURE;
+        }
+
+        xil_printf("Data check OK\r\n\n");
+        xil_printf("\r\nSuccessfully ran edge detection test\r\n");
+
+        // Compare times and print factor
+        */
+
+        free(DataIn);
+        free(DataOut);
+
     }
-
-    DataOut = (s16*) malloc(OutSize);
-
-    if (DataOut == NULL){
-        return XST_FAILURE;
-    }
-    xil_printf("\r\n DataOut address: %x \r\n", DataOut);
-
-    xil_printf("INFO: Current parameter setting (Height, Width, Bypass, Border, Mode, EdgeThr, Thinning) = (%d, %d, %d, %d, %d, %d, %d)\r\n",
-    Params.Height, Params.Width, Params.Bypass, Params.Border, Params.Mode, Params.EdgeThr, Params.Thinning);    
-
-
-    xil_printf("\r\nStart processing \r\n"); 
-
-    // Software processing
-    EdgeDetectionSW(DataIn, DataOut, Params);
-    xil_printf("Software results generated\r\n"); 
-
-    // Hardware processing
-    xil_printf("Hardware processing started\r\n");    
-    Status = EdgeDetectionHW(DataIn, DataOut, Params);
-    if (Status != XST_SUCCESS) {
-	    xil_printf("ERROR: Hardware processing failed\r\n");
-	    return XST_FAILURE;
-	}
-    xil_printf("Hardware processing completed\r\n");
-
-    // Check data
-    Status = CheckData(DataIn, DataOut, Params);
-	if (Status != XST_SUCCESS) {
-	    xil_printf("ERROR: Data check failed\r\n");
-	    return XST_FAILURE;
-	}
-
-    xil_printf("Data check OK\r\n\n");
-	xil_printf("\r\nSuccessfully ran edge detection test\r\n");
-
-    free(DataIn);
-    free(DataOut);
-
 	xil_printf("\r\n--- Exiting main() --- \r\n");
-
 	return XST_SUCCESS;
 }
-static int EdgeDetectionSW(u8* DataIn, s16* DataOut, ProcessingParams Params){
 
-    u32 ImgSize = (u32)Params.Width * Params.Height;
+static int ReadParams(ProcessingParams* Params){
+
+    unsigned int Width, Height, EdgeThr;
+    unsigned int Mode, Thinning, Bypass, Border;
+
+    xil_printf("\r\n--- Enter processing parameters ---\r\n");
+
+    xil_printf("Enter image width (0 - Exit): ");
+    if (scanf("%u", &Width) != 1 || Width == 0 ||Width > 65535) return XST_FAILURE;
+
+    xil_printf("Enter image height (0 - Exit): ");
+    if (scanf("%u", &Height) != 1 || Height == 0 || Height > 65535) return XST_FAILURE;
+
+    //if ((u32)Width * Height > (u32)INT_MAX - 15U) return XST_FAILURE;
+
+    xil_printf("Enter edge threshold (0-8191): ");
+    if (scanf("%u", &EdgeThr) != 1 || EdgeThr > 8191) return XST_FAILURE;
+
+    xil_printf("\r\nProcessing mode:\r\n");
+    xil_printf("0 - Edge map\r\n");
+    xil_printf("1 - Horizontal gradient\r\n");
+    xil_printf("2 - Vertical gradient\r\n");
+    xil_printf("3 - Gradient magnitude\r\n");
+    xil_printf("Enter mode: ");
+    if (scanf("%u", &Mode) != 1 || Mode > 3) return XST_FAILURE;
+
+    xil_printf("Thinning (0 - Disabled, 1 - Enabled): ");
+    if (scanf("%u", &Thinning) != 1 || Thinning > 1) return XST_FAILURE;
+
+    xil_printf("Bypass (0 - Processing, 1 - Original image): ");
+    if (scanf("%u", &Bypass) != 1 || Bypass > 1) return XST_FAILURE;
+
+    xil_printf("Border (0 - Zero padding, 1 - Replication): ");
+    if (scanf("%u", &Border) != 1 || Border > 1) return XST_FAILURE;
+
+    Params->Width = Width;
+    Params->Height = Height;
+    Params->EdgeThr = EdgeThr * 8;
+    Params->Mode = Mode;
+    Params->Thinning = Thinning;
+    Params->Bypass = Bypass;
+    Params->Border = Border;
+
+    return XST_SUCCESS;
+}
+
+static int EdgeDetectionSW(u8* DataIn, s16* DataOut, ProcessingParams Params){  
+
+    u32 ImgSize = (u32)Params.Width * Params.Height;     
     u16* GradM = NULL;
-    u8* GradDir = NULL;
+    u8* GradDir = NULL;                                  
     u16* PackedOut = (u16*)DataOut;
 
     if (Params.Bypass){
-        for (int i = 0; i < ImgSize; i += 2){
+        for (int i = 0; i < (int)ImgSize; i += 2){
             PackedOut[i / 2] = DataIn[i];
-            if (i + 1 < ImgSize) PackedOut[i / 2] |= (u16)DataIn[i + 1] << 8;
+            if (i + 1 < (int)ImgSize) PackedOut[i / 2] |= (u16)DataIn[i + 1] << 8;
         }
     }
     else {
         if (Params.Mode == 0){
-            for (int i = 0; i < (ImgSize + 15) / 16; i++){
+            for (int i = 0; i < ((int)ImgSize + 15) / 16; i++){
                 PackedOut[i] = 0;
             }
         }
 
-        if (Params.Thinning){
+        if (Params.Thinning && Params.Mode == 0){
             GradM = (u16*)malloc(ImgSize * sizeof(u16));
             GradDir = (u8*)malloc(ImgSize * sizeof(u8));
 
@@ -201,10 +277,9 @@ static int EdgeDetectionSW(u8* DataIn, s16* DataOut, ProcessingParams Params){
         for (RowIndex = 0; RowIndex < Params.Height; RowIndex++){
             for (ColIndex = 0; ColIndex < Params.Width; ColIndex++){
 
-                Gradient Grad = CalculateGradient(DataIn, Params, RowIndex, ColIndex);
+                Gradient Grad = CalculateGradient(DataIn, Params, RowIndex, ColIndex);      
 
                 switch (Params.Mode){
-
                     case 0:
                         if (!Params.Thinning) PackedOut[(RowIndex * Params.Width + ColIndex) / 16] |= (u16)Grad.edge << ((RowIndex * Params.Width + ColIndex) % 16);
                         break;
@@ -225,7 +300,7 @@ static int EdgeDetectionSW(u8* DataIn, s16* DataOut, ProcessingParams Params){
                         break;
                 }
 
-                if (Params.Thinning){
+                if (Params.Thinning && Params.Mode == 0){
 
                     GradM[RowIndex * Params.Width + ColIndex] = Grad.gradM;
 
@@ -242,8 +317,8 @@ static int EdgeDetectionSW(u8* DataIn, s16* DataOut, ProcessingParams Params){
             }
         }
 
-        // Drugi prolaz - istanjivanje ivica
-        if (Params.Thinning){
+        // Edge Thinning
+        if (Params.Thinning && Params.Mode==00){
 
             for (RowIndex = 0; RowIndex < Params.Height; RowIndex++){
                 for (ColIndex = 0; ColIndex < Params.Width; ColIndex++){
@@ -285,15 +360,14 @@ static int EdgeDetectionSW(u8* DataIn, s16* DataOut, ProcessingParams Params){
                     if (Params.Mode == 0) PackedOut[(RowIndex * Params.Width + ColIndex) / 16] |= (u16)edgeT << ((RowIndex * Params.Width + ColIndex) % 16);
                 }
             }
-
             free(GradM);
             free(GradDir);
         }
     }
-
     return XST_SUCCESS;
 }
-static Gradient CalculateGradient(u8* DataIn, ProcessingParams Params,int Row, int Col){
+
+static Gradient CalculateGradient(u8* DataIn, ProcessingParams Params,int Row, int Col){ //
     Gradient Grad = {0};
 
     u8 A = GetPixel(DataIn, Params, Row-1, Col-1);
@@ -319,7 +393,7 @@ static Gradient CalculateGradient(u8* DataIn, ProcessingParams Params,int Row, i
     return Grad;
 }
 
-static u8 GetPixel(u8* DataIn, ProcessingParams Params, int Row, int Col) {
+static u8 GetPixel(u8* DataIn, ProcessingParams Params, int Row, int Col) { //
     if (Row < 0 || Row >= Params.Height || Col < 0 || Col >= Params.Width){
         if (Params.Border == 0) return 0;
         if (Row < 0) Row = 0;
@@ -332,8 +406,7 @@ static u8 GetPixel(u8* DataIn, ProcessingParams Params, int Row, int Col) {
 }
 
 
-int max4(int a, int b, int c, int d)
-{
+int max4(int a, int b, int c, int d) {//
     int max = a;
 
     if (b > max) max = b;

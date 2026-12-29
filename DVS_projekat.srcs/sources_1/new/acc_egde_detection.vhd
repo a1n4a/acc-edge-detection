@@ -332,21 +332,7 @@ begin
     
     reg_waddr <= s_axi_lite_awaddr(C_S_AXI_ADDR_WIDTH-1 downto ADDR_LSB) when (s_axi_lite_awvalid = '1') else axi_awaddr(C_S_AXI_ADDR_WIDTH-1 downto ADDR_LSB);
     
-    process (clk) is
-    begin
-        if (rising_edge(clk)) then
-            if (reset = '1') then
-                s_axis_tready_int <= '0';
-            else
-                if (tvalid_fifo(PIPELINE_DEPTH-1) = '0' or m_axis_tready = '1') then
-                    s_axis_tready_int <= '1';
-                else
-                    s_axis_tready_int <= '0';
-                end if;
-            end if;
-        end if;
-    end process;
-    
+    s_axis_tready_int <= '1' when (reset = '0' and (tvalid_fifo(PIPELINE_DEPTH-1) = '0' or m_axis_tready = '1')) else '0';
     s_axis_tready <= s_axis_tready_int;
    
     process (clk) is                                                            -----
@@ -361,8 +347,7 @@ begin
             else 
                 if (s_axis_tvalid = '1' and s_axis_tready_int = '1') then
                     acc_idle <= '0';
-                end if;
-                if (m_axis_tready = '1' and tvalid_fifo(PIPELINE_DEPTH-1) ='1' and tlast_fifo(PIPELINE_DEPTH-1) = '1') then
+                elsif (m_axis_tready = '1' and tvalid_fifo(PIPELINE_DEPTH-1) = '1' and tlast_fifo(PIPELINE_DEPTH-1) = '1') then
                     acc_idle <= '1';
                 end if;
                 
@@ -374,6 +359,44 @@ begin
                 end if; 
              end if;
         end if;
-    end process;                                                         
+    end process;    
+    
+    BYPASS_PROCESS : process(clk) is
+    variable cnt_pixel : integer := 0;
+    begin
+         if (rising_edge(clk)) then
+            if (reset = '1') then
+                cnt_pixel := 0;
+                tvalid_fifo <= (others => '0');
+                tlast_fifo <= (others => '0');
+    
+            elsif (ctrl(2) = '1') then
+                if (m_axis_tready = '1' and tvalid_fifo(PIPELINE_DEPTH-1) = '1') then
+                    tvalid_fifo(PIPELINE_DEPTH-1) <= '0';
+                    tlast_fifo(PIPELINE_DEPTH-1) <= '0';
+                end if;
+   
+                if (s_axis_tvalid = '1' and s_axis_tready_int = '1') then
+                    cnt_pixel := cnt_pixel + 1;
+    
+                    if (cnt_pixel = 1 and s_axis_tlast = '0') then
+                        reg_input <= s_axis_tdata;
+                    else
+                        if (cnt_pixel = 2) then
+                            reg_output <= s_axis_tdata & reg_input;
+                        else
+                            reg_output <= x"00" & s_axis_tdata; --neparan broj piksela
+                        end if;
+    
+                        tvalid_fifo(PIPELINE_DEPTH-1) <= '1';
+                        tlast_fifo(PIPELINE_DEPTH-1) <= s_axis_tlast;
+                        cnt_pixel := 0;
+                    end if;
+                end if;
+            end if;
+        end if;
+    end process BYPASS_PROCESS;     
+    
+    m_axis_tdata <= reg_output;                                              
 
 end Behavioral;
