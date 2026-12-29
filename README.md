@@ -5,4 +5,5 @@
 22.12.2026. - GetPixel, CalculateGradient, EdgeDetectionSW, max4, GetMagnitude function
 
 25.12.2026. - Changed bypass and thinning in  EdgeDetectionSW function (added Packedout structure). Finished and tested software processing successfully when input is one picture. Created our own python script for testing.
-29.12.2026. - Finished and tested software processing successfully when input is multiple pictures with different parameters. Parameters input is implemented by serial communication.Added timer for measuaring softver processing time.
+
+29.12.2026. - Finished and tested software processing successfully when input is multiple pictures with different parameters. Parameters input is implemented by serial communication. Added timer for measuaring softver processing time.
